@@ -1,11 +1,14 @@
-# Digital Twin Aggregates for hierarchical and adaptive federated learning
+# Event-based simulator of DTs and DTAs on T1DiabetesGranada
 
-Simulation code for the IEEE JBHI paper *Digital Twin Aggregates for Hierarchical
-and Adaptive Collaborative Learning in Smart-Healthcare*. Patient-level DTs run
-inference and monitor the error of the deployed model, hospital-level DTAs act
-as federated learning clients, and an FL coordinator triggers federated
-retraining (FedProx, optional local personalization) with a time-based or an
-ADWIN-based hierarchical quorum policy.
+Discrete-event simulator that replays the glucose measurements of the
+T1DiabetesGranada dataset over time. Every patient has a Digital Twin (DT) that
+receives the patient's measurements as simulated time advances, and the DTs of
+the patients of the same hospital are grouped in a Digital Twin Aggregate (DTA).
+Monitors observe the simulation and can schedule new events.
+
+The simulator only replays the data: there is no learning, retraining policy or
+drift detection. Those belong to the experiments built on top of it, as
+monitors and custom events (see [Extending the simulator](#extending-the-simulator)).
 
 ## Requirements
 
@@ -15,7 +18,7 @@ Python 3.12 and [Poetry](https://python-poetry.org/):
 poetry install
 ```
 
-## Dataset
+## Dataset and labelling
 
 The T1DiabetesGranada dataset is not redistributed. Once access has been
 granted, place the original files in `T1DiabetesGranada/original/` and build the
@@ -25,64 +28,133 @@ per-patient labeled files used by the simulator:
 poetry run python src/preprocess.py --dataset-dir T1DiabetesGranada
 ```
 
-This writes `T1DiabetesGranada/split/` and `T1DiabetesGranada/split-labeled/`.
-The label of each measurement (`target_any_within_t`) is `hypo` if one of the
-next 4 measurements (60 min) is below 70 mg/dL, otherwise `hyper` if one is
-above 180 mg/dL, otherwise `normal`.
+This writes `T1DiabetesGranada/split/` (rows of each patient) and
+`T1DiabetesGranada/split-labeled/` (with the labels). The label of each
+measurement (`target_any_within_t`) is `hypo` if one of the next 4 measurements
+(60 min) is below 70 mg/dL, otherwise `hyper` if one is above 180 mg/dL,
+otherwise `normal`. The last 4 measurements of each patient have no label.
+The other label columns are `current_class` (class of the measurement itself)
+and `target_point_t` (class of the measurement 4 steps ahead).
 
-## Running an experiment
+## Concepts
 
-Every experiment is described by a TOML file with `LearningConfig` values
-(see `src/LearningConfig.py` for all the options and their defaults):
+| Component | File | Role |
+| --- | --- | --- |
+| `Simulator`, `Event`, `EventQueue` | `src/simulator.py` | event loop ordered by (time, priority), FIFO among ties |
+| `DT` | `src/DT.py` | twin of a patient: receives the patient's data at each synchronisation |
+| `DTAggregate` | `src/DTAggregate.py` | twin of a hospital: groups its DTs and exposes its local data set |
+| `Monitor` | `src/simulator.py`, `src/Monitors.py` | observer notified after every event (`on_start`, `on_event`, `on_finish`) |
+
+Built-in events (at the same instant they are processed in this order):
+
+| Event | Priority | Effect |
+| --- | --- | --- |
+| `PATIENT_BECOMES_ACTIVE` | 0 | at the first measurement of a patient: the DT is created and registered in its DTA |
+| `SYNC` | 1 | every `sync_interval`: each DT receives the data acquired since its previous synchronisation |
+| `PATIENT_BECOMES_INACTIVE` | 2 | at the last measurement of a patient: the DT leaves the active DTs of its DTA |
+
+Custom events should use a priority >= 3 to be processed after the
+synchronisation of the same instant.
+
+At each `SYNC` at time *t*, a DT receives a `DTUpdate` with:
+
+- `measurements`: the measurements with timestamp in (previous sync, *t*];
+- `labels`: the rows whose label became observable in (previous sync, *t*].
+  A label looks `label_horizon_steps` rows ahead, so the label of a row is
+  observable only once the row `label_horizon_steps` positions later has been
+  acquired (column `label_observed_at`).
+
+No DT ever sees data from the future, and every measurement and label is
+received exactly once (the last measurements of a deactivated patient arrive at
+the next `SYNC`). The updates of the last synchronisation are in
+`simulator.state.last_updates`; `dt.measurements` / `dt.labeled_measurements`
+return everything received so far, and `dta.measurements()` /
+`dta.labeled_measurements()` the local data set of a hospital (with a `dt_id`
+column; it includes the patients that are no longer active when
+`retain_inactive_patient_data` is true).
+
+Synchronisations are aligned to multiples of `sync_interval` (e.g. midnight for
+`1D`), with a last one at the end of the dataset.
+
+## Running a replay
+
+Every run is described by a TOML file with `SimulationConfig` values (see
+`src/SimulationConfig.py` for all the options and their defaults):
 
 ```bash
-poetry run python src/main.py --config configs/adwin-fedpers-noniid.toml
+poetry run python src/main.py --config configs/replay.toml
 # values can be overridden from the command line (TOML syntax)
-poetry run python src/main.py --config configs/adwin-fedpers-noniid.toml --set seeds=[0] --set mu=0.1
+poetry run python src/main.py --config configs/replay.toml --set iid=true --set 'sync_interval="6h"'
 ```
-
-| Config | Setting |
-| --- | --- |
-| `configs/adwin-fedpers-noniid.toml` | ADWIN policy, FedProx + personalization, non-IID |
-| `configs/adwin-federated-noniid.toml` | ADWIN policy, FedProx without personalization, non-IID |
-| `configs/adwin-lowdata-fedpers.toml` | quantity skew (two hospitals with 5 patients), FedProx + personalization |
-| `configs/adwin-lowdata-local.toml` | quantity skew, purely local learning with the same training budget |
 
 Main options:
 
-- `experiment`: `ADWINErrorHierarchicalRetrainingPolicy`, `RetrainAfterTime`
-  (every `time_based_interval_months`) or `RetrainAfterPerformanceDrift`;
-- `iid`, `hospital_patient_caps`, `number_of_hospitals`: partitioning;
-- `mu` (FedProx, 0 = FedAvg), `fl_global_rounds`, `fl_local_epochs`,
-  `personalization`, `personalization_epochs`;
-- `adwin_delta`, `adwin_drifted_dt_fraction_threshold` (intra-institution
-  quorum *p*), `adwin_drifted_dta_fraction_threshold` (inter-institution quorum
-  *q*), `adwin_min_evaluated_dts`, `adwin_one_sided`, `adwin_sticky_dt_flags`;
-- `only_local_learning`, `local_epochs`, `local_mu`, `local_retrain_trigger`:
-  purely local baseline.
+- `sync_interval`: time between two synchronisations (`1D`, `6h`, `15min`, ...);
+- `label_column`, `label_horizon_steps`: label used and how many rows it looks
+  ahead (`4` for `target_any_within_t` and `target_point_t`, `0` for `current_class`);
+- `number_of_hospitals`, `iid` (random split, or label-skew split when false),
+  `hospital_patient_caps`: assignment of the patients to the DTAs;
+- `retain_inactive_patient_data`: keep the data of inactive patients in the
+  local data set of their DTA;
+- `seeds`, `experiment_name`, `data_folder`, `data_export_path`, `overwrite`.
 
 ## Outputs
 
 Results are written to `data/<experiment folder>/`, whose name is derived from
 the configuration unless `experiment_name` is set. A run refuses to write into
-a non-empty folder (use `--set overwrite=true` to replace it), so results of
-different runs are never mixed. The folder contains:
+a non-empty folder (use `--set overwrite=true` to replace it). The folder contains:
 
 - `config.json`: the full configuration and the git commit used;
 - `hospital_patient_mapping_seed_<s>.csv`: patients of each hospital;
-- `test_<time>-seed_<s>.csv`: one row per DT and inference event, with
-  accuracy, macro precision/recall/F1 (over the classes that occur) and the
-  confusion matrix (`cm_<true>_<pred>`);
-- `training_<time>-hospital_<h>-<GR_k|PERS>-seed_<s>.csv`: training logs;
-- `retraining_log-seed_<s>.csv`: training work of every retraining event
-  (per DTA: training windows and epochs per phase);
-- `ADWINErrorHierarchicalRetrainingPolicy_*.csv`: drift detections, DTA
-  signals and retraining decisions of the ADWIN policy.
+- `replay_log-seed_<s>.csv` (`ReplayLogMonitor`): one row per synchronisation
+  and DTA with active DTs, new measurements, new labels (also per class) and
+  size of the local data set.
+
+## Extending the simulator
+
+`build_simulator` (in `src/main.py`) creates the simulator, assigns the patients
+to the DTAs and schedules their activation; monitors are attached before
+`start()`. A monitor reacts to events and can schedule new ones, whose handler
+is registered on the simulator:
+
+```python
+import pandas as pd
+
+from main import build_simulator
+from simulator import Event, Monitor
+
+
+class WeeklyCheckMonitor(Monitor):
+
+    def on_start(self):
+        self._schedule(self._simulator.starting_time)
+
+    def on_event(self, event):
+        if event.event_type == 'SYNC':
+            for dt_id, update in self._simulator.state.last_updates.items():
+                ...  # e.g. inference on update.measurements, error on update.labels
+        elif event.event_type == 'WEEKLY_CHECK':
+            for dta_id, dta in self._simulator.dtas.items():
+                data = dta.labeled_measurements()  # local data set of the hospital
+                ...
+            self._schedule(event.time)
+
+    def _schedule(self, after):
+        self._simulator.schedule_event(Event(
+            time=after + pd.Timedelta(days=7), priority=3, event_type='WEEKLY_CHECK',
+        ))
+
+
+simulator = build_simulator(seed, exp_folder, config)
+simulator.register_handler('WEEKLY_CHECK', lambda event: None)
+WeeklyCheckMonitor(simulator)
+simulator.start()
+```
 
 ## Docker
 
 ```bash
-docker compose up --build adwin-fedpers-noniid
+docker compose up --build replay
 ```
 
 The dataset and the results folder are mounted as volumes (see

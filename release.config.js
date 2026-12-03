@@ -1,10 +1,10 @@
 var prepareCmd = `
 echo VERSION="\${nextRelease.version}" > .env
-echo PROJECT_NAME= 'Experiments for JBHI journal -- DTAs for FL in Smart Healthcare' >> .env
-docker build -t davidedomini99/experiments-2026-jbhi-dtas-for-fl:\${nextRelease.version} .
+echo PROJECT_NAME= 'Event-based simulator of DTs and DTAs on T1DiabetesGranada' >> .env
+docker build -t davidedomini99/event-based-simulator-t1diabetesgranada:\${nextRelease.version} .
 `
 var publishCmd = `
-docker push davidedomini99/experiments-2026-jbhi-dtas-for-fl:\${nextRelease.version}
+docker push davidedomini99/event-based-simulator-t1diabetesgranada:\${nextRelease.version}
 git add .env
 git commit -m "chore(release): update .env versions to \${nextRelease.version} [skip ci]"
 git push
@@ -15,11 +15,7 @@ config.plugins.push(
         "prepareCmd": prepareCmd,
         "publishCmd": publishCmd,
     }],
-    ["@semantic-release/github", {
-        "assets": [
-            { "path": "charts.tar.zst" },
-        ]
-    }],
+    "@semantic-release/github",
     "@semantic-release/git",
 )
 module.exports = config

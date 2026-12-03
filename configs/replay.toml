@@ -1,0 +1,9 @@
+# Replay of the whole T1DiabetesGranada dataset: 10 hospitals (DTAs) with a
+# label-skew (non-IID) partitioning of the patients, daily synchronisation of
+# the DTs with their patients.
+seeds = [0]
+number_of_hospitals = 10
+iid = false
+sync_interval = "1D"
+label_column = "target_any_within_t"
+label_horizon_steps = 4

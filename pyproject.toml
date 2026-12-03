@@ -1,7 +1,7 @@
 [tool.poetry]
-name = "experiments-2026-jbhi-DTAs-for-FL"
+name = "event-based-simulator-t1diabetesgranada"
 version = "0.1.0"
-description = ""
+description = "Event-based replay of the T1DiabetesGranada dataset with patient Digital Twins (DTs) and hospital Digital Twin Aggregates (DTAs)"
 authors = ["Davide Domini <davide.domini@unibo.it>"]
 readme = ""
 
@@ -10,11 +10,6 @@ packages = [{ include = "src" }]
 [tool.poetry.dependencies]
 python = ">=3.12,<3.13"
 pandas = "^3.0.3"
-torch = "^2.12.1"
-matplotlib = "^3.11.0"
-seaborn = "^0.13.2"
-river = "^0.25.0"
-scipy = "^1.18.0"
 numpy = "^2.5.0"
 
 
